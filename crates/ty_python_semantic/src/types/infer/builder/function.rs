@@ -38,7 +38,7 @@ use crate::{
             InferenceFlags, TypeExpressionFlags, TypeInferenceBuilder,
             builder::{
                 CallArgumentInference, DeclaredAndInferredType, DeferredExpressionState,
-                TypeAndRange, validate_paramspec_components,
+                TypeAndRange, TypeExpressionPosition, validate_paramspec_components,
             },
             function_known_decorator_flags, function_known_decorators, infer_deferred_types,
             infer_function_default_types, infer_statement_types, nearest_enclosing_function,
@@ -880,6 +880,7 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
             self.infer_type_expression_with_state(
                 returns,
                 DeferredExpressionState::from(self.defer_annotations()),
+                TypeExpressionPosition::Ordinary,
             );
             self.context
                 .inference_flags
@@ -953,6 +954,7 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
         let annotation_type = self.infer_type_expression_with_state(
             annotation,
             DeferredExpressionState::from(self.defer_annotations()),
+            TypeExpressionPosition::Ordinary,
         );
         self.context.inference_flags.set(
             InferenceFlags::IN_PARAMETER_ANNOTATION,
@@ -1101,6 +1103,7 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
             self.infer_type_expression_with_state(
                 annotation,
                 DeferredExpressionState::from(self.defer_annotations()),
+                TypeExpressionPosition::Ordinary,
             );
         }
     }
@@ -1117,6 +1120,7 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
             self.infer_type_expression_with_state(
                 annotation,
                 DeferredExpressionState::from(self.defer_annotations()),
+                TypeExpressionPosition::Ordinary,
             );
         }
     }

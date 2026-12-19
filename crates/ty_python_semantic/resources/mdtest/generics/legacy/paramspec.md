@@ -1104,6 +1104,18 @@ reveal_type(OnlyParamSpec[P2]().attr)  # revealed: (...) -> None
 reveal_type(OnlyParamSpec[()]().attr)  # revealed: (...) -> None
 ```
 
+For a class with a single `ParamSpec`, we can omit the brackets around the parameter list.
+`OnlyParamSpec[tuple[int, ...]]` describes a single parameter of tuple type. A bare
+`ParamSpec` cannot be the tuple's element type.
+
+```py
+def tuples(
+    f: Callable[P2, None],
+    valid: OnlyParamSpec[tuple[int, ...]],  # ok
+    bare: OnlyParamSpec[tuple[P2, ...]],  # error: [invalid-type-form] "Bare ParamSpec `P2` is not valid"
+) -> None: ...
+```
+
 An explicit tuple expression (unlike an implicit one that omits the parentheses) is also accepted
 when the `ParamSpec` is the only type variable. But, this isn't recommended is mainly a fallout of
 it having the same AST as the one without the parentheses. Both mypy and Pyright also allow this.

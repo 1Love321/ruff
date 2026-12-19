@@ -619,6 +619,17 @@ def components[**Q](
 ) -> None: ...
 ```
 
+For a class with a single `ParamSpec`, we can omit the brackets around the parameter list.
+`OnlyParamSpec[tuple[int, ...]]` describes a single parameter of tuple type. A bare
+`ParamSpec` cannot be the tuple's element type.
+
+```py
+def tuples[**Q](
+    valid: OnlyParamSpec[tuple[int, ...]],  # ok
+    bare: OnlyParamSpec[tuple[Q, ...]],  # error: [invalid-type-form] "Bare ParamSpec `Q` is not valid"
+) -> None: ...
+```
+
 Specializing a union of generic classes supports the same `ParamSpec` argument forms.
 
 ```py

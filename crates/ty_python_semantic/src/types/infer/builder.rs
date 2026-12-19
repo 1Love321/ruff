@@ -146,10 +146,10 @@ use crate::types::{
     LiteralValueTypeKind, MemberLookupPolicy, NominalInstanceType, ParamSpecAttrKind, Parameter,
     Parameters, ProgramEnvironment, PropertyDeprecations, SentinelInstance, Signature,
     SpecialFormType, SubclassOfType, Type, TypeAliasType, TypeAndQualifiers, TypeContext,
-    TypeQualifiers, TypeVarBoundOrConstraints, TypeVarKind, TypeVarVariance, TypingModule,
-    UnionAccumulator, UnionBuilder, UnionType, any_over_type, binding_type,
-    extract_fixed_length_iterable_element_types, infer_complete_scope_types, infer_scope_types,
-    is_discarded_dict_key_assignment, todo_type,
+    TypeExpressionPosition, TypeQualifiers, TypeVarBoundOrConstraints, TypeVarKind,
+    TypeVarVariance, TypingModule, UnionAccumulator, UnionBuilder, UnionType, any_over_type,
+    binding_type, extract_fixed_length_iterable_element_types, infer_complete_scope_types,
+    infer_scope_types, is_discarded_dict_key_assignment, todo_type,
 };
 use crate::{AnalysisSettings, Db, DisplaySettings, FxIndexSet, FxOrderSet, SemanticModel};
 use ty_python_core::ast_ids::PlaceUse;
@@ -7896,7 +7896,8 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
         }
 
         if tcx.is_typealias() {
-            let aliased_type = self.infer_string_type_expression(literal);
+            let aliased_type =
+                self.infer_string_type_expression(literal, TypeExpressionPosition::Ordinary);
             return Type::KnownInstance(KnownInstanceType::LiteralStringAlias(InternedType::new(
                 self.db(),
                 aliased_type,
@@ -11175,6 +11176,7 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
                                 self.scope(),
                                 self.typevar_binding_context,
                                 self.inference_flags(),
+                                TypeExpressionPosition::Ordinary,
                             ) && !defined_type.member(db, env, attr_name).place.is_undefined()
                             {
                                 diag.help(format_args!(
