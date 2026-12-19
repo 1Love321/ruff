@@ -659,7 +659,7 @@ where
 
                         // Parse the code block language specifier
                         let lang = self
-                            .consume_until(|c| matches!(c, ' ' | '\n'))
+                            .consume_until(|c| matches!(c, ' ' | '\r' | '\n'))
                             .unwrap_or_default();
 
                         self.skip_non_newline_whitespace();
@@ -704,6 +704,7 @@ where
 
                     self.preceding_blank_lines = 0;
                 }
+                '\r' if self.cursor.first() == '\n' => continue,
                 '\n' => {
                     self.preceding_blank_lines += 1;
                     continue;
@@ -1516,10 +1517,11 @@ mod tests {
             y = 2
             ```
             "#,
-        );
+        )
+        .replace('\n', "\r\n");
         let suite = parse("file.md", &source)?;
         let file = suite.files.first().context("missing file")?;
-        assert_eq!(file.code, "x = 1\ny = 2");
+        assert_eq!(file.code, "x = 1\r\ny = 2");
         Ok(())
     }
 
