@@ -93,6 +93,7 @@ def choose(flag: bool) -> None:
     reveal_type(a.T if flag else T)  # revealed: <TypeVar 'a.T'> | <TypeVar 'b.T'>
     reveal_type(a.Ts if flag else Ts)  # revealed: <TypeVarTuple 'a.Ts'> | <TypeVarTuple 'b.Ts'>
     reveal_type(a.P if flag else P)  # revealed: <ParamSpec 'a.P'> | <ParamSpec 'b.P'>
+    reveal_type(a.P.args if flag else P.args)  # revealed: <ParamSpecArgs 'a.P.args'> | <ParamSpecArgs 'b.P.args'>
 
 # ty also qualifies names that appear in different parts of a larger type.
 #
@@ -121,8 +122,8 @@ reveal_type((partial(identity, a.T), partial(identity, T).__call__))
 
 ## Type variables defined by classes
 
-When several classes define a `ParamSpec` named `P`, ty includes the class name in each qualified
-name.
+When several classes define a `ParamSpec` named `P`, ty includes the class name in each component's
+qualified name.
 
 ```toml
 [environment]
@@ -135,27 +136,27 @@ python-version = "3.12"
 from typing import ParamSpec
 
 class A[**P]:
-    param = P
+    part = P.args
 
 class Legacy:
     P = ParamSpec("P")
-    param = P
+    part = P.args
 
 class B[**P]:
-    param = P
+    part = P.args
 
-# revealed: tuple[<ParamSpec 'm.A.P'>, <ParamSpec 'm.Legacy.P'>, <ParamSpec 'm.B.P'>]
-reveal_type((A.param, Legacy.param, B.param))
+# revealed: tuple[<ParamSpecArgs 'm.A.P.args'>, <ParamSpecArgs 'm.Legacy.P.args'>, <ParamSpecArgs 'm.B.P.args'>]
+reveal_type((A.part, Legacy.part, B.part))
 
-# Redefining `A` gives two definitions the same qualified name. Even with `Legacy.param`
+# Redefining `A` gives two components the same qualified name. Even with `Legacy.part`
 # between them, ty shows the locations of all three `P` definitions.
-first = A.param
+first = A.part
 
 class A[**P]:
-    param = P
+    part = P.args
 
-# revealed: tuple[<ParamSpec 'm.A.P'> @ src/m.py:3:11, <ParamSpec 'm.Legacy.P'> @ src/m.py:7:5, <ParamSpec 'm.A.P'> @ src/m.py:20:11]
-reveal_type((first, Legacy.param, A.param))
+# revealed: tuple[<ParamSpecArgs 'm.A.P.args'> @ src/m.py:3:11, <ParamSpecArgs 'm.Legacy.P.args'> @ src/m.py:7:5, <ParamSpecArgs 'm.A.P.args'> @ src/m.py:20:11]
+reveal_type((first, Legacy.part, A.part))
 ```
 
 ## A class and a module with the same qualified name

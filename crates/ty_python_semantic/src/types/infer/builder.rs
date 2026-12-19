@@ -4604,30 +4604,6 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
                         for annotating `{variadic}` function parameters",
                     ));
                 }
-            } else if let ast::Expr::Attribute(attr_expr) = annotation.as_ref()
-                && matches!(attr_expr.attr.as_str(), "args" | "kwargs")
-            {
-                let value_ty = self.expression_type(&attr_expr.value);
-                if let Type::KnownInstance(KnownInstanceType::TypeVar(typevar)) = value_ty
-                    && typevar.is_paramspec(self.db())
-                {
-                    let name = typevar.name(self.db());
-                    let attr_name = &attr_expr.attr;
-                    let variadic = if attr_name == "args" {
-                        "*args"
-                    } else {
-                        "**kwargs"
-                    };
-                    if let Some(builder) = self
-                        .context
-                        .report_lint(&INVALID_PARAMSPEC, annotation.as_ref())
-                    {
-                        builder.into_diagnostic(format_args!(
-                            "`{name}.{attr_name}` is only valid \
-                            for annotating `{variadic}` function parameters",
-                        ));
-                    }
-                }
             }
 
             // Disallow annotations on non-name targets unless they are valid receivers (e.g.
@@ -4866,7 +4842,7 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
         let mut declared = self.infer_annotated_assignment_annotation(assignment);
 
         // P.args and P.kwargs are only valid as annotations on *args and **kwargs,
-        // not as variable annotations. Check both resolved type and AST form.
+        // not as variable annotations.
         if let Some(Type::TypeVar(typevar)) = declared.inner_type()
             && typevar.is_paramspec(self.db())
             && let Some(attr) = typevar.paramspec_attr(self.db())
@@ -4881,29 +4857,6 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
                     "`{name}.{attr_name}` is only valid \
                     for annotating `{variadic}` function parameters",
                 ));
-            }
-        } else if let ast::Expr::Attribute(attr_expr) = annotation
-            && matches!(attr_expr.attr.as_str(), "args" | "kwargs")
-        {
-            // Also check the AST form for cases where P isn't bound (e.g., class body
-            // annotations). In this case, the type might not resolve to a TypeVar.
-            let value_ty = self.expression_type(&attr_expr.value);
-            if let Type::KnownInstance(KnownInstanceType::TypeVar(typevar)) = value_ty
-                && typevar.is_paramspec(self.db())
-            {
-                let name = typevar.name(self.db());
-                let attr_name = &attr_expr.attr;
-                let variadic = if attr_name == "args" {
-                    "*args"
-                } else {
-                    "**kwargs"
-                };
-                if let Some(builder) = self.context.report_lint(&INVALID_PARAMSPEC, annotation) {
-                    builder.into_diagnostic(format_args!(
-                        "`{name}.{attr_name}` is only valid \
-                        for annotating `{variadic}` function parameters",
-                    ));
-                }
             }
         }
 
@@ -11023,7 +10976,7 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
     fn infer_attribute_load_impl(
         &mut self,
         attribute: &ast::ExprAttribute,
-        mut value_type: Type<'db>,
+        value_type: Type<'db>,
     ) -> Result<TypeAndQualifiers<'db>, TypeAndQualifiers<'db>> {
         fn union_elements_missing_attribute<'db>(
             db: &'db dyn Db,
@@ -11046,19 +10999,6 @@ impl<'db, 'ast> TypeInferenceBuilder<'db, 'ast> {
 
         let db = self.db();
         let mut constraint_keys = ConstraintKeys::default();
-
-        if let Type::KnownInstance(KnownInstanceType::TypeVar(typevar)) = value_type
-            && typevar.is_paramspec(db)
-            && let Some(bound_typevar) = bind_typevar(
-                db,
-                self.index,
-                self.scope().file_scope_id(db),
-                self.typevar_binding_context,
-                typevar,
-            )
-        {
-            value_type = Type::TypeVar(bound_typevar);
-        }
 
         let mut assigned_type = None;
         let place_expr = self.source_place(ast::ExprRef::Attribute(attribute));
