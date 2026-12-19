@@ -1567,21 +1567,22 @@ T = TypeVar("T")
 # TODO: ideally this would create a generic namedtuple class
 Pair = NamedTuple("Pair", [("first", T), ("second", T)])
 
-# For now, the TypeVar is not specialized, so the field types remain as `T@Pair` and argument type
-# errors are emitted when calling the constructor.
 reveal_type(Pair)  # revealed: <class 'Pair'>
 
+# For now, ty treats both fields as holding the `TypeVar` object `T` itself, so it rejects both
+# integers passed to `Pair`.
+#
 # error: [invalid-argument-type]
 # error: [invalid-argument-type]
 reveal_type(Pair(1, 2))  # revealed: Pair
 
 # error: [invalid-argument-type]
 # error: [invalid-argument-type]
-reveal_type(Pair(1, 2).first)  # revealed: TypeVar
+reveal_type(Pair(1, 2).first)  # revealed: <TypeVar 'T'>
 
 # error: [invalid-argument-type]
 # error: [invalid-argument-type]
-reveal_type(Pair(1, 2).second)  # revealed: TypeVar
+reveal_type(Pair(1, 2).second)  # revealed: <TypeVar 'T'>
 ```
 
 ## Attributes on `NamedTuple`

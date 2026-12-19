@@ -321,7 +321,8 @@ impl<'db> TypeVarInstance<'db> {
         self.identity(db).name(db)
     }
 
-    pub(crate) fn definition(self, db: &'db dyn Db) -> Option<Definition<'db>> {
+    /// Returns the definition that introduced this type variable, or `None` if ty synthesized it.
+    pub fn definition(self, db: &'db dyn Db) -> Option<Definition<'db>> {
         self.identity(db).definition(db)
     }
 
