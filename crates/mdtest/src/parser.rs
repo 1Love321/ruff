@@ -16,6 +16,8 @@ use ruff_text_size::{Ranged, TextLen, TextRange, TextSize};
 use rustc_stable_hash::{FromStableHash, SipHasher128Hash, StableSipHasher128};
 use serde::Deserialize;
 
+pub(super) const TRAILING_NEWLINE: &str = "data-mdtest-trailing-newline";
+
 /// Parses a Markdown test suite, concatenating snippets for the same file in each section.
 ///
 /// `validate_config` is invoked once for every literally-declared `toml` config block
@@ -316,14 +318,15 @@ pub struct EmbeddedFile<'s> {
     section: SectionId,
     path: EmbeddedFilePath<'s>,
     pub lang: &'s str,
+    /// The concatenated block contents. Each block keeps the newline before its closing
+    /// fence unless it opts out with `data-mdtest-trailing-newline="false"`.
     pub code: Cow<'s, str>,
     /// The checkable code blocks
     pub(crate) code_blocks: Vec<CodeBlock<'s>>,
 }
 
 impl EmbeddedFile<'_> {
-    /// Returns each code block with its original contents, without the newline
-    /// that separates adjacent blocks in the concatenated file.
+    /// Returns each code block with its contents in Markdown order.
     pub fn blocks(&self) -> impl Iterator<Item = (&CodeBlock<'_>, &str)> {
         self.code_blocks.iter().enumerate().map(|(index, block)| {
             let start = block.embedded_start_offset().to_usize();
@@ -331,7 +334,7 @@ impl EmbeddedFile<'_> {
                 .code_blocks
                 .get(index + 1)
                 .map_or(self.code.len(), |next| {
-                    next.embedded_start_offset().to_usize() - 1
+                    next.embedded_start_offset().to_usize()
                 });
             (block, &self.code[start..end])
         })
@@ -360,7 +363,6 @@ impl EmbeddedFile<'_> {
 
     fn append_code(&mut self, backtick_offsets: BacktickOffsets, new_code: &str) {
         let existing_code = self.code.to_mut();
-        existing_code.push('\n');
         let start_offset = existing_code.text_len();
         existing_code.push_str(new_code);
 
@@ -671,18 +673,6 @@ where
                             );
                         }
 
-                        let ignore = if metadata.is_empty() {
-                            false
-                        } else if let Some(attributes) = metadata.strip_circumfix('{', '}') {
-                            split_attributes(attributes)
-                                .any(|attribute| attribute == r#"data-mdtest="ignore""#)
-                        } else {
-                            bail!(
-                                "Trailing code-block metadata must use the `{{...}}` \
-                                attribute-list syntax."
-                            );
-                        };
-
                         let Some(code) = self.consume_code_block(fence_len) else {
                             let line = self.line_number(backtick_offset_start);
                             bail!("Unterminated code block on line {line}.");
@@ -690,7 +680,7 @@ where
                         self.process_code_block(
                             lang,
                             code,
-                            ignore,
+                            metadata,
                             BacktickOffsets(TextRange::new(
                                 backtick_offset_start,
                                 self.cursor.offset(),
@@ -765,8 +755,7 @@ where
         };
 
         self.cursor.skip_bytes(end);
-        let code = &source[..start];
-        Some(code.strip_suffix('\n').unwrap_or(code))
+        Some(&source[..start])
     }
 
     fn process_header(&mut self, header_level: usize, title: &'s str) -> anyhow::Result<()> {
@@ -802,22 +791,62 @@ where
     fn process_code_block(
         &mut self,
         lang: &'s str,
-        code: &'s str,
-        ignore: bool,
+        mut code: &'s str,
+        metadata: &str,
         backtick_offsets: BacktickOffsets,
     ) -> anyhow::Result<()> {
         // We never pop the implicit root section.
         let section = self.stack.top();
         let test_name = self.sections[section].title;
 
-        if ignore || matches!(lang, "ignore" | "pycon") {
-            self.snapshot_target = None;
-            return Ok(());
+        if !metadata.is_empty() {
+            let attributes = metadata.strip_circumfix('{', '}').context(
+                "Trailing code-block metadata must use the `{...}` attribute-list syntax.",
+            )?;
+            let mut trailing_newline = true;
+            for attribute in split_attributes(attributes) {
+                let (name, value) = attribute.split_once('=').unwrap_or((attribute, ""));
+                match (name, value) {
+                    ("data-mdtest", "\"ignore\"") => {
+                        self.snapshot_target = None;
+                        return Ok(());
+                    }
+                    (TRAILING_NEWLINE, "\"true\"") => trailing_newline = true,
+                    (TRAILING_NEWLINE, "\"false\"") => trailing_newline = false,
+                    (TRAILING_NEWLINE, _) => {
+                        let line = self.line_number(backtick_offsets.start());
+                        bail!(
+                            r#"Expected `{TRAILING_NEWLINE}="true"` or `{TRAILING_NEWLINE}="false"` on line {line}."#
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            if !trailing_newline {
+                // Removing an empty line would leave the preceding newline in place
+                // and throw off the Markdown line numbers of subsequent snippets.
+                let Some(last_line) = code
+                    .universal_newlines()
+                    .next_back()
+                    .filter(|line| !line.is_empty())
+                else {
+                    let line = self.line_number(backtick_offsets.start());
+                    bail!(
+                        r#"`{TRAILING_NEWLINE}="false"` on line {line} requires a nonempty last line."#
+                    );
+                };
+                code = &code[..last_line.end().to_usize()];
+            }
         }
 
         if lang == "toml" && self.explicit_path.is_none() {
             self.snapshot_target = None;
             return self.process_config_block(code);
+        }
+
+        if matches!(lang, "ignore" | "pycon") {
+            self.snapshot_target = None;
+            return Ok(());
         }
 
         if lang == "snapshot" {
@@ -887,13 +916,14 @@ where
                     );
                 }
 
-                // Skip empty snippets so they don't add a blank line to the file.
-                if code.is_empty() {
-                    self.snapshot_target = None;
-                } else {
-                    self.files[index].append_code(backtick_offsets, code);
-                    self.snapshot_target = Some(index);
+                let file = &mut self.files[index];
+                if !file.code.is_empty() && !file.code.ends_with('\n') {
+                    bail!(
+                        "Cannot append a snippet to a file without a trailing newline in test `{test_name}`."
+                    );
                 }
+                file.append_code(backtick_offsets, code);
+                self.snapshot_target = Some(index);
                 return Ok(());
             }
 
@@ -1211,7 +1241,7 @@ mod tests {
             EmbeddedFilePath::Autogenerated(PySourceType::Python)
         );
         assert_eq!(file.lang, "py");
-        assert_eq!(file.code, "x = 1");
+        assert_eq!(file.code, "x = 1\n");
     }
 
     #[test]
@@ -1239,7 +1269,7 @@ mod tests {
             EmbeddedFilePath::Autogenerated(PySourceType::Python)
         );
         assert_eq!(file.lang, "py");
-        assert_eq!(file.code, "x = 1");
+        assert_eq!(file.code, "x = 1\n");
     }
 
     #[test]
@@ -1266,7 +1296,7 @@ mod tests {
             EmbeddedFilePath::Autogenerated(PySourceType::Ipynb)
         );
         assert_eq!(file.lang, "ipynb");
-        assert_eq!(file.code, "{}");
+        assert_eq!(file.code, "{}\n");
     }
 
     #[test]
@@ -1292,7 +1322,7 @@ mod tests {
 
         assert_eq!(file.path, EmbeddedFilePath::Explicit("ruff.toml"));
         assert_eq!(file.lang, "toml");
-        assert_eq!(file.code, r#"lint.select = ["F401"]"#);
+        assert_eq!(file.code, "lint.select = [\"F401\"]\n");
     }
 
     #[test]
@@ -1345,7 +1375,7 @@ mod tests {
             EmbeddedFilePath::Autogenerated(PySourceType::Python)
         );
         assert_eq!(file.lang, "py");
-        assert_eq!(file.code, "x = 1");
+        assert_eq!(file.code, "x = 1\n");
 
         let [file] = test2.files().collect::<Vec<_>>()[..] else {
             panic!("expected one file");
@@ -1356,7 +1386,7 @@ mod tests {
             EmbeddedFilePath::Autogenerated(PySourceType::Python)
         );
         assert_eq!(file.lang, "py");
-        assert_eq!(file.code, "y = 2");
+        assert_eq!(file.code, "y = 2\n");
 
         let [file_1, file_2] = test3.files().collect::<Vec<_>>()[..] else {
             panic!("expected two files");
@@ -1364,11 +1394,11 @@ mod tests {
 
         assert_eq!(file_1.relative_path(), "mod_a.pyi");
         assert_eq!(file_1.lang, "pyi");
-        assert_eq!(file_1.code, "a: int");
+        assert_eq!(file_1.code, "a: int\n");
 
         assert_eq!(file_2.relative_path(), "mod_b.pyi");
         assert_eq!(file_2.lang, "pyi");
-        assert_eq!(file_2.code, "b: str");
+        assert_eq!(file_2.code, "b: str\n");
     }
 
     #[test]
@@ -1411,11 +1441,11 @@ mod tests {
 
         assert_eq!(main.relative_path(), "main.py");
         assert_eq!(main.lang, "py");
-        assert_eq!(main.code, "from foo import y");
+        assert_eq!(main.code, "from foo import y\n");
 
         assert_eq!(foo.relative_path(), "foo.py");
         assert_eq!(foo.lang, "py");
-        assert_eq!(foo.code, "y = 2");
+        assert_eq!(foo.code, "y = 2\n");
 
         let [file] = test2.files().collect::<Vec<_>>()[..] else {
             panic!("expected one file");
@@ -1426,7 +1456,7 @@ mod tests {
             EmbeddedFilePath::Autogenerated(PySourceType::Python)
         );
         assert_eq!(file.lang, "py");
-        assert_eq!(file.code, "y = 2");
+        assert_eq!(file.code, "y = 2\n");
     }
 
     #[test]
@@ -1469,7 +1499,106 @@ mod tests {
             EmbeddedFilePath::Autogenerated(PySourceType::Python)
         );
         assert_eq!(file.lang, "py");
-        assert_eq!(file.code, "x = 1\ny = 2\nz = 3");
+        assert_eq!(file.code, "x = 1\ny = 2\nz = 3\n");
+        let snippets: Vec<_> = file.blocks().map(|(_, code)| code).collect();
+        assert_eq!(snippets, ["x = 1\n", "y = 2\n", "z = 3\n"]);
+    }
+
+    #[test]
+    fn omit_trailing_newline_on_last_snippet() -> anyhow::Result<()> {
+        let source = dedent(
+            r#"
+            ```py
+            x = 1
+            ```
+
+            ```py {data-mdtest-trailing-newline="false"}
+            y = 2
+            ```
+            "#,
+        );
+        let suite = parse("file.md", &source)?;
+        let file = suite.files.first().context("missing file")?;
+        assert_eq!(file.code, "x = 1\ny = 2");
+        Ok(())
+    }
+
+    #[test]
+    fn cannot_omit_the_newline_on_an_empty_last_line() {
+        let source = dedent(
+            r#"
+            # One
+
+            ```py {data-mdtest-trailing-newline="false"}
+            x = 1
+
+            ```
+            "#,
+        );
+        let error = parse("file.md", source.trim_start()).expect_err("Should fail to parse");
+        assert_eq!(
+            error.to_string(),
+            r#"`data-mdtest-trailing-newline="false"` on line 3 requires a nonempty last line."#
+        );
+    }
+
+    #[test]
+    fn trailing_newline_requires_an_attached_value() {
+        let source = dedent(
+            r#"
+            # One
+
+            ```py {data-mdtest-trailing-newline = "false"}
+            x = 1
+            ```
+            "#,
+        );
+        let error = parse("file.md", source.trim_start()).expect_err("Should fail to parse");
+        assert_eq!(
+            error.to_string(),
+            r#"Expected `data-mdtest-trailing-newline="true"` or `data-mdtest-trailing-newline="false"` on line 3."#
+        );
+    }
+
+    #[test]
+    fn quoted_metadata_does_not_set_mdtest_options() -> anyhow::Result<()> {
+        let source = dedent(
+            r#"
+            ```py {title="The data-mdtest-trailing-newline attribute"}
+            x = 1
+            ```
+
+            ```py {data-mdtest-trailing-newline="false" title='With data-mdtest-trailing-newline="true" set'}
+            y = 2
+            ```
+            "#,
+        );
+        let suite = parse("file.md", &source)?;
+        let file = suite.files.first().context("missing file")?;
+        assert_eq!(file.code, "x = 1\ny = 2");
+        Ok(())
+    }
+
+    #[test]
+    fn cannot_append_to_an_unterminated_line() {
+        let source = dedent(
+            r#"
+            # One
+
+            ```py {data-mdtest-trailing-newline="false"}
+            x = 1
+            ```
+
+            ```py
+            y = 2
+            ```
+            "#,
+        );
+        let error = parse("file.md", &source).expect_err("Should fail to parse");
+        assert_eq!(
+            error.to_string(),
+            "Cannot append a snippet to a file without a trailing newline in test `One`."
+        );
     }
 
     #[test]
@@ -1506,7 +1635,11 @@ mod tests {
         assert_eq!(standalone.files.len(), 3);
         assert_eq!(
             blocks,
-            [("x = 1", None), ("y:int", None), ("y: int", Some("y: int"))]
+            [
+                ("x = 1\n", None),
+                ("y:int\n", None),
+                ("y: int\n", Some("y: int\n"))
+            ]
         );
         Ok(())
     }
@@ -1659,7 +1792,7 @@ mod tests {
 
         assert_eq!(file.relative_path(), "foo.py");
         assert_eq!(file.lang, "py");
-        assert_eq!(file.code, "x = 1");
+        assert_eq!(file.code, "x = 1\n");
     }
 
     #[test]
@@ -1681,28 +1814,26 @@ mod tests {
             panic!("expected one file");
         };
 
-        assert_eq!(file.code, "x = 1\ny = 2");
+        assert_eq!(file.code, "x = 1\ny = 2\n");
     }
 
     #[test]
-    fn empty_file() {
+    fn empty_and_newline_only_files() -> anyhow::Result<()> {
         let source = dedent(
             "
             ```py
             ```
+
+            ```pyi
+
+            ```
             ",
         );
 
-        let mf = parse("file.md", &source).unwrap();
-
-        let [test] = &mf.tests().collect::<Vec<_>>()[..] else {
-            panic!("expected one test");
-        };
-        let [file] = test.files().collect::<Vec<_>>()[..] else {
-            panic!("expected one file");
-        };
-
-        assert_eq!(file.code, "");
+        let suite = parse("file.md", &source)?;
+        let files: Vec<_> = suite.files.iter().map(|file| file.code.as_ref()).collect();
+        assert_eq!(files, ["", "\n"]);
+        Ok(())
     }
 
     #[test]
@@ -1793,7 +1924,7 @@ mod tests {
             panic!("expected one file");
         };
 
-        assert_eq!(file.code, "x = 1");
+        assert_eq!(file.code, "x = 1\n");
     }
 
     #[test]
@@ -1820,7 +1951,7 @@ mod tests {
             panic!("expected one file");
         };
 
-        assert_eq!(file.code, "x = 1");
+        assert_eq!(file.code, "x = 1\n");
     }
 
     #[test]
@@ -1866,7 +1997,7 @@ mod tests {
         };
 
         assert_eq!(file.relative_path(), "lorem");
-        assert_eq!(file.code, "x = 1");
+        assert_eq!(file.code, "x = 1\n");
     }
 
     #[test]
@@ -1891,7 +2022,7 @@ mod tests {
         };
 
         assert_eq!(file.relative_path(), "lorem.yaml");
-        assert_eq!(file.code, "x = 1");
+        assert_eq!(file.code, "x = 1\n");
     }
 
     #[test]
@@ -2010,7 +2141,7 @@ mod tests {
             file.path,
             EmbeddedFilePath::Autogenerated(PySourceType::Python)
         );
-        assert_eq!(file.code, "x = 1");
+        assert_eq!(file.code, "x = 1\n");
     }
 
     #[test]
@@ -2042,7 +2173,7 @@ mod tests {
             file.path,
             EmbeddedFilePath::Autogenerated(PySourceType::Python)
         );
-        assert_eq!(file.code, "x = 1");
+        assert_eq!(file.code, "x = 1\n");
     }
 
     #[test]
@@ -2115,7 +2246,7 @@ mod tests {
         };
 
         assert_eq!(file.relative_path(), "foo.py");
-        assert_eq!(file.code, "x = 1");
+        assert_eq!(file.code, "x = 1\n");
     }
 
     #[test]
@@ -2140,7 +2271,7 @@ mod tests {
         };
 
         assert_eq!(file.relative_path(), "foo.py");
-        assert_eq!(file.code, "x = 1");
+        assert_eq!(file.code, "x = 1\n");
     }
 
     #[test]
@@ -2164,7 +2295,7 @@ mod tests {
         };
 
         assert_eq!(file.relative_path(), "foo.py");
-        assert_eq!(file.code, "x = 1");
+        assert_eq!(file.code, "x = 1\n");
     }
 
     #[test]
@@ -2189,7 +2320,7 @@ mod tests {
         };
 
         assert_eq!(file.relative_path(), "foo bar.py");
-        assert_eq!(file.code, "x = 1");
+        assert_eq!(file.code, "x = 1\n");
     }
 
     #[test]
@@ -2218,7 +2349,7 @@ mod tests {
             file.path,
             EmbeddedFilePath::Autogenerated(PySourceType::Python)
         );
-        assert_eq!(file.code, "x = 1");
+        assert_eq!(file.code, "x = 1\n");
     }
 
     #[test]
@@ -2246,7 +2377,7 @@ mod tests {
             file.path,
             EmbeddedFilePath::Autogenerated(PySourceType::Python)
         );
-        assert_eq!(file.code, "x = 1");
+        assert_eq!(file.code, "x = 1\n");
     }
 
     #[test]
@@ -2275,7 +2406,7 @@ mod tests {
             file.path,
             EmbeddedFilePath::Autogenerated(PySourceType::Python)
         );
-        assert_eq!(file.code, "x = 1");
+        assert_eq!(file.code, "x = 1\n");
     }
 
     #[test]
@@ -2304,7 +2435,7 @@ mod tests {
             file.path,
             EmbeddedFilePath::Autogenerated(PySourceType::Python)
         );
-        assert_eq!(file.code, "x = 1");
+        assert_eq!(file.code, "x = 1\n");
     }
 
     #[test]

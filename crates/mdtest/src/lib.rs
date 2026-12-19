@@ -372,20 +372,13 @@ impl MarkdownEdits {
         // Record matching expectations too, including an absent snapshot. Another
         // run of the same block might request a different update.
         let needs_update = snapshot.map(|snapshot| snapshot.expected) != actual;
-        let replacement = match actual {
-            Some(content) if needs_update => {
-                let prefix = if snapshot.is_some() { "" } else { "\n\n" };
-                // A snapshot can itself contain Markdown, for example in a docstring.
-                let longest = content
-                    .universal_newlines()
-                    .map(|line| parser::closing_fence_len(&line))
-                    .max()
-                    .unwrap_or(0);
-                let fence = "`".repeat(3.max(longest + 1));
-                format!("{prefix}{fence}snapshot\n{content}\n{fence}")
+        let mut replacement = String::new();
+        if needs_update && let Some(content) = actual {
+            if snapshot.is_none() {
+                replacement.push_str("\n\n");
             }
-            _ => String::new(),
-        };
+            render_snapshot(&mut replacement, content);
+        }
         let edit = MarkdownEdit {
             range,
             replacement,
@@ -441,6 +434,26 @@ struct MarkdownEdit {
     replacement: String,
     /// Whether the rendered snapshot differs from the existing snapshot content.
     needs_update: bool,
+}
+
+fn render_snapshot(output: &mut String, content: &str) {
+    // A snapshot can itself contain Markdown, for example in a docstring.
+    let longest = content
+        .universal_newlines()
+        .map(|line| parser::closing_fence_len(&line))
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat(3.max(longest + 1));
+    if content.is_empty() || content.ends_with(['\n', '\r']) {
+        let _ = write!(output, "{fence}snapshot\n{content}{fence}");
+    } else {
+        // The closing fence must start on its own line.
+        let attribute = parser::TRAILING_NEWLINE;
+        let _ = write!(
+            output,
+            "{fence}snapshot {{{attribute}=\"false\"}}\n{content}\n{fence}"
+        );
+    }
 }
 
 /// Run a function over an embedded test file, catching any panics that occur in the process.
@@ -670,7 +683,7 @@ pub(crate) mod tests {
 
         let result = suite.run_filtered(&fixture, None, |test, cx| {
             let file = test.files().next().context("missing file")?;
-            if file.code == "z" {
+            if file.code == "z\n" {
                 anyhow::bail!("setup failed");
             }
             let [x, y] = file.code_blocks.as_slice() else {
@@ -710,6 +723,8 @@ pub(crate) mod tests {
             anyhow::bail!("an empty snapshot still requires a snapshot block");
         };
         assert_eq!(missing.diff_from("x = 1").diff(), Some(("x = 1", "")));
+        let updated = write_snapshot(&source, "")?;
+        snapshot(&first_block(&updated)?, None).assert_matches("")?;
 
         // An earlier run that checked for absence must prevent a later run
         // from inserting a snapshot for the same block.
@@ -756,6 +771,10 @@ pub(crate) mod tests {
         );
 
         let updated = write_snapshot(&source, "x = 1")?;
+        snapshot(&first_block(&updated)?, None).assert_matches("x = 1")?;
+        let updated = write_snapshot(&updated, "x = 1\n")?;
+        snapshot(&first_block(&updated)?, None).assert_matches("x = 1\n")?;
+
         let mut edits = MarkdownEdits::default();
         snapshot(&first_block(&updated)?, Some(&mut edits)).assert_absent()?;
         assert_eq!(

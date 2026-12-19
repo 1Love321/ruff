@@ -113,12 +113,22 @@ impl<'db> DiagnosticAssertions<'db> {
 }
 
 fn render_diagnostics(db: &dyn Db, tool_name: &'static str, diagnostics: &[Diagnostic]) -> String {
+    let config = diagnostic_display_config(tool_name);
     let mut rendered = String::new();
     for diag in diagnostics {
-        writeln!(rendered, "{}", render_diagnostic(db, tool_name, diag)).unwrap();
+        // `FullRenderer` leaves one blank line after each diagnostic. Inline
+        // snapshots use two blank lines between diagnostics.
+        if !rendered.is_empty() {
+            rendered.push('\n');
+        }
+        let _ = write!(rendered, "{}", diag.display(&db, &config));
     }
 
-    rendered.trim_end_matches('\n').to_string()
+    // Remove the renderer's final blank line so the closing fence comes next.
+    if rendered.ends_with("\n\n") {
+        rendered.pop();
+    }
+    rendered
 }
 
 pub fn render_diagnostic(db: &dyn Db, tool_name: &'static str, diagnostic: &Diagnostic) -> String {
